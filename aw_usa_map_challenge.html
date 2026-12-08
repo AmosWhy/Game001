@@ -1,0 +1,1423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AW USA Map Challenge</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+  <style>
+    /* Archival editorial cartography design tokens */
+    :root {
+      --bg-parchment: #F4EFE6;
+      --bg-card: #FBF9F4;
+      --bg-ocean: #E3ECF0;
+      --bg-inset-ocean: #D9E6EC;
+      --ink-primary: #1E242B;
+      --ink-secondary: #4A5560;
+      --border-rule: #2A3138;
+      --accent-teal: #2F7A6D;
+      --accent-teal-fill: #9ECAC0;
+      --accent-rust: #B6462A;
+      --accent-gold: #A97B22;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg-parchment);
+      color: var(--ink-primary);
+      overflow-x: hidden;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .font-editorial {
+      font-family: 'Cormorant Garamond', Georgia, serif;
+    }
+
+    .font-mono {
+      font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .parchment-surface {
+      background-color: var(--bg-card);
+      background-image:
+        radial-gradient(circle at 18% 12%, rgba(169, 123, 34, 0.045), transparent 42%),
+        radial-gradient(circle at 85% 88%, rgba(47, 122, 109, 0.04), transparent 45%);
+    }
+
+    /* Up to 19-column dense target tray with narrowed boxes */
+    .tray-grid-compact {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 2.5px;
+    }
+
+    @media (min-width: 640px) {
+      .tray-grid-compact {
+        grid-template-columns: repeat(8, minmax(0, 1fr));
+      }
+    }
+
+    @media (min-width: 1024px) {
+      .tray-grid-compact {
+        grid-template-columns: repeat(14, minmax(0, 1fr));
+        gap: 2px;
+      }
+    }
+
+    @media (min-width: 1280px) {
+      .tray-grid-compact {
+        grid-template-columns: repeat(19, minmax(0, 1fr));
+        gap: 2px;
+      }
+    }
+
+    /* Map territory SVG styling (never highlights based on selectedStateCode) */
+    .territory-shape {
+      fill: #EAE2D0;
+      stroke: #1E242B;
+      stroke-width: 0.85;
+      stroke-linejoin: round;
+      cursor: pointer;
+      transition: fill 160ms ease, filter 160ms ease, stroke-width 160ms ease;
+    }
+
+    .territory-shape:hover:not(.solved) {
+      fill: #DECFA9;
+      stroke-width: 1.15;
+    }
+
+    .territory-shape.map-selected {
+      fill: #F2DFB3;
+      stroke: #1E242B;
+      stroke-width: 1.7;
+    }
+
+    .territory-shape.solved {
+      fill: var(--accent-teal-fill);
+      stroke: #1A3F38;
+      stroke-width: 0.95;
+      cursor: default;
+    }
+
+    .territory-shape.wrong-flash {
+      animation: wrongFlash 420ms ease;
+    }
+
+    .territory-shape.pulse-active {
+      animation: regionPulse 1.3s ease-in-out 2;
+      stroke: var(--accent-rust);
+      stroke-width: 2.1;
+    }
+
+    @keyframes wrongFlash {
+      0% { fill: #E68A76; }
+      50% { fill: #D46652; }
+      100% { fill: #EAE2D0; }
+    }
+
+    @keyframes regionPulse {
+      0%, 100% {
+        filter: drop-shadow(0 0 0 rgba(182, 70, 42, 0));
+      }
+      50% {
+        filter: drop-shadow(0 0 5px rgba(182, 70, 42, 0.75));
+      }
+    }
+
+    .solved-map-label {
+      font-family: 'Inter', sans-serif;
+      font-weight: 600;
+      fill: #122622;
+      pointer-events: none;
+      user-select: none;
+      paint-order: stroke;
+      stroke: rgba(251, 249, 244, 0.88);
+      stroke-width: 2.2px;
+      stroke-linejoin: round;
+    }
+
+    /* Fixed-size state name boxes: exact dimensions & padding preserved while enlarging typography */
+    .target-tile {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      min-height: 26px;
+      padding: 1.5px 2px;
+      border-radius: 3px;
+      border: 1px solid #B9AE99;
+      background-color: #FBF9F4;
+      color: #1E242B;
+      font-size: 10.5px;
+      letter-spacing: -0.025em;
+      line-height: 1.05;
+      font-weight: 600;
+      user-select: none;
+      touch-action: none;
+      cursor: grab;
+      transition: transform 120ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .target-tile:hover:not(.solved):not(.selected) {
+      background-color: #F1E8D5;
+      border-color: #6B614E;
+      transform: translateY(-1px);
+    }
+
+    .target-tile.selected {
+      background-color: #FFF4DC;
+      border-color: var(--accent-gold);
+      box-shadow: 0 0 0 2px rgba(169, 123, 34, 0.28);
+      font-weight: 700;
+    }
+
+    .target-tile.solved {
+      background-color: #DCEEE9;
+      border-color: #4D8C7E;
+      color: #1A463E;
+      cursor: default;
+      opacity: 0.88;
+      font-weight: 600;
+    }
+
+    /* District of Columbia spans 2 columns (200% width) with gold capital accent & enlarged text */
+    .target-tile.capital-tile {
+      grid-column: span 2;
+      padding: 1.5px 6px;
+      font-size: 11px;
+      letter-spacing: -0.015em;
+      border-color: #B98A28;
+      background-color: #FDF7E8;
+      font-weight: 700;
+      box-shadow: inset 0 0 0 1px rgba(169, 123, 34, 0.24);
+    }
+
+    .target-tile.capital-tile.solved {
+      background-color: #D7ECE6;
+      border-color: #4D8C7E;
+      color: #1A463E;
+      box-shadow: none;
+    }
+
+    .target-tile.tile-shake {
+      animation: tileShake 340ms ease;
+      border-color: var(--accent-rust);
+      background-color: #FBE6E1;
+      color: var(--accent-rust);
+    }
+
+    @keyframes tileShake {
+      0%, 100% { transform: translateX(0); }
+      25% { transform: translateX(-3px); }
+      75% { transform: translateX(3px); }
+    }
+
+    /* Floating drag ghost for pointer/touch drag support */
+    #pointer-drag-ghost {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 60;
+      pointer-events: none;
+      display: none;
+      padding: 4px 9px;
+      border-radius: 5px;
+      border: 1.5px solid #1E242B;
+      background: #FFF7E4;
+      color: #1E242B;
+      font-size: 11px;
+      font-weight: 600;
+      box-shadow: 0 8px 18px rgba(30, 36, 43, 0.22);
+      transform: translate(-50%, -50%);
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-[#9ECAC0]/40">
+  <!-- Floating Pointer/Touch Drag Ghost -->
+  <div id="pointer-drag-ghost"></div>
+
+  <!-- 1. Standalone Top Title Banner -->
+  <header class="w-full border-b border-[#2A3138] bg-[#FBF9F4]">
+    <div class="max-w-[1440px] mx-auto px-3 sm:px-5 py-2 flex items-center justify-center">
+      <h1 class="font-editorial text-xl sm:text-2xl md:text-[26px] font-bold tracking-tight text-[#1E242B] leading-none">
+        AW USA Map Challenge
+      </h1>
+    </div>
+  </header>
+
+  <!-- 2. Single Non-Wrapping Compact Telemetry & Control Toolbar (~8% scaled down) -->
+  <section
+    aria-label="Game status and controls"
+    class="sticky top-0 z-30 w-full border-b border-[#2A3138]/80 bg-[#F4EFE6]/95 backdrop-blur-xs"
+  >
+    <div class="max-w-[1440px] mx-auto px-2.5 sm:px-4 py-1 flex items-center justify-between gap-2 overflow-x-auto flex-nowrap">
+      <!-- Live Telemetry Counters -->
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 font-mono text-[10px]">
+        <div class="flex items-center gap-1 bg-[#FBF9F4] border border-[#C8BEA8] rounded px-1.5 py-0.5">
+          <span class="text-[#4A5560]">PLACED</span>
+          <span id="stat-placed" class="font-semibold text-[#1E242B]">0/51</span>
+        </div>
+        <div class="flex items-center gap-1 bg-[#FBF9F4] border border-[#C8BEA8] rounded px-1.5 py-0.5">
+          <span class="text-[#4A5560]">REM</span>
+          <span id="stat-remaining" class="font-semibold text-[#1E242B]">51</span>
+        </div>
+        <div class="flex items-center gap-1 bg-[#FBF9F4] border border-[#C8BEA8] rounded px-1.5 py-0.5">
+          <span class="text-[#4A5560]">ACC</span>
+          <span id="stat-accuracy" class="font-semibold text-[#2F7A6D]">100%</span>
+        </div>
+        <div class="flex items-center gap-1 bg-[#FBF9F4] border border-[#C8BEA8] rounded px-1.5 py-0.5">
+          <span class="text-[#4A5560]">ERR</span>
+          <span id="stat-mistakes" class="font-semibold text-[#B6462A]">0</span>
+        </div>
+        <div class="hidden sm:flex items-center gap-1 bg-[#FBF9F4] border border-[#C8BEA8] rounded px-1.5 py-0.5">
+          <span class="text-[#4A5560]">TRIES</span>
+          <span id="stat-attempts" class="font-semibold text-[#1E242B]">0</span>
+        </div>
+      </div>
+
+      <!-- Prompt / Feedback Status Pill -->
+      <div
+        id="status-banner"
+        role="status"
+        aria-live="polite"
+        class="hidden md:flex items-center gap-1.5 px-2 py-0.5 rounded border border-[#C8BEA8] bg-[#FBF9F4] text-[10.5px] text-[#1E242B] truncate max-w-[380px]"
+      >
+        <span id="status-dot" class="w-1.5 h-1.5 rounded-full bg-[#A97B22] shrink-0"></span>
+        <span id="status-text" class="truncate">Select a territory box or drag onto its map region.</span>
+      </div>
+
+      <!-- Action Controls: Region Pulse + New Game right beside Sound On / Muted on one row -->
+      <div class="flex items-center gap-1.5 shrink-0 flex-nowrap">
+        <button
+          id="btn-pulse"
+          type="button"
+          title="Highlight an unsolved territory outline on the map"
+          class="inline-flex items-center gap-1 px-2 py-[2.5px] rounded border border-[#2A3138] bg-[#FBF9F4] hover:bg-[#EFE7D4] active:translate-y-px text-[10px] font-medium text-[#1E242B] transition cursor-pointer whitespace-nowrap"
+        >
+          <svg class="w-3 h-3 text-[#B6462A]" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="8" cy="8" r="3" />
+            <circle cx="8" cy="8" r="6.2" stroke-dasharray="2.5 2" />
+          </svg>
+          <span>Region Pulse</span>
+        </button>
+
+        <button
+          id="btn-new-game"
+          type="button"
+          class="inline-flex items-center gap-1 px-2 py-[2.5px] rounded border border-[#2A3138] bg-[#1E242B] hover:bg-[#323B45] active:translate-y-px text-[10px] font-medium text-[#FBF9F4] transition cursor-pointer whitespace-nowrap"
+        >
+          <svg class="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M13.5 8A5.5 5.5 0 1 1 12 4.2M13.5 2.5v2.4h-2.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>New Game</span>
+        </button>
+
+        <button
+          id="btn-sound"
+          type="button"
+          aria-pressed="false"
+          class="inline-flex items-center gap-1 px-2 py-[2.5px] rounded border border-[#2A3138] bg-[#FBF9F4] hover:bg-[#EFE7D4] active:translate-y-px text-[10px] font-medium text-[#1E242B] transition cursor-pointer whitespace-nowrap"
+        >
+          <svg id="sound-icon" class="w-3 h-3 text-[#2F7A6D]" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M3 6.5h2.5L9 3.5v9l-3.5-3H3v-3z" stroke-linejoin="round" />
+            <path id="sound-waves" d="M11.5 5.5a3.5 3.5 0 0 1 0 5M13.2 3.8a6 6 0 0 1 0 8.4" stroke-linecap="round" />
+          </svg>
+          <span id="sound-label">Sound On</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-[1440px] w-full mx-auto px-2.5 sm:px-4 py-1.5 flex flex-col gap-1.5">
+    <!-- 3. Concise Instructions Strip Right Above the Map -->
+    <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1 rounded border border-[#D4CBB8] bg-[#FBF9F4]/80 text-[11px] text-[#4A5560]">
+      <span>
+        Drag any territory name onto its matching region, or click a name box then click its map region (or click a map region then click its name box).
+      </span>
+      <span id="mobile-status" class="md:hidden font-medium text-[#1E242B]">Select a territory to begin.</span>
+    </div>
+
+    <!-- 4. Archival Cartographic Map Stage (~8% reduced height: viewBox 1180x598) -->
+    <div class="parchment-surface relative w-full rounded-md border-[1.5px] border-[#2A3138] shadow-xs overflow-hidden">
+      <svg
+        id="map-svg"
+        viewBox="0 0 1180 598"
+        class="w-full h-auto block select-none"
+        role="img"
+        aria-label="Unlabeled United States cartographic challenge map with Inset I, Inset II, Scale and Legend, and Detail A"
+      >
+        <defs>
+          <!-- Fine Cartographic Grid Pattern -->
+          <pattern id="carto-grid" width="36" height="36" patternUnits="userSpaceOnUse">
+            <path d="M 36 0 L 0 0 0 36" fill="none" stroke="#8DA4B0" stroke-width="0.45" stroke-opacity="0.35" />
+            <line x1="18" y1="0" x2="18" y2="36" stroke="#8DA4B0" stroke-width="0.25" stroke-opacity="0.2" stroke-dasharray="1.5 3" />
+            <line x1="0" y1="18" x2="36" y2="18" stroke="#8DA4B0" stroke-width="0.25" stroke-opacity="0.2" stroke-dasharray="1.5 3" />
+          </pattern>
+
+          <!-- Clip Paths for Bottom-Left Insets I & II (~30% reduced frame scale) -->
+          <clipPath id="clip-inset-1">
+            <rect x="18" y="454" width="76" height="128" rx="3" />
+          </clipPath>
+          <clipPath id="clip-inset-2">
+            <rect x="99" y="454" width="76" height="128" rx="3" />
+          </clipPath>
+          <!-- Clip Path for Bottom-Right Detail A -->
+          <clipPath id="clip-detail-a">
+            <rect x="862" y="356" width="300" height="226" rx="3" />
+          </clipPath>
+        </defs>
+
+        <!-- Ocean & Graticule Backdrop -->
+        <rect x="0" y="0" width="1180" height="598" fill="#E3ECF0" />
+        <rect x="0" y="0" width="1180" height="598" fill="url(#carto-grid)" />
+
+        <!-- Archival Double Neatline -->
+        <rect x="7" y="7" width="1166" height="584" fill="none" stroke="#1E242B" stroke-width="1.25" />
+        <rect x="10" y="10" width="1160" height="578" fill="none" stroke="#1E242B" stroke-width="0.45" />
+
+        <!-- Subtle Graticule Marginalia -->
+        <text x="24" y="22" class="font-mono" font-size="8.5" fill="#47555E" letter-spacing="1.2">125°W — 24°N–71°N</text>
+        <text x="1162" y="22" text-anchor="end" class="font-mono" font-size="8.5" fill="#47555E" letter-spacing="1.2">ARCHIVAL CARTOGRAPHY</text>
+
+        <!-- Main Map Layers (48 Contiguous States) -->
+        <g id="layer-main-shapes"></g>
+        <g id="layer-main-markers"></g>
+        <g id="layer-main-labels"></g>
+
+        <!-- Leader Lines from Main Map to Detail A -->
+        <g id="layer-leaders" pointer-events="none"></g>
+
+        <!-- INSET I (Bottom-Left Corner, Left Slot: ~30% smaller, neutral header) -->
+        <g id="callout-inset-1">
+          <rect x="18" y="454" width="76" height="128" rx="3" fill="#D9E6EC" stroke="#1E242B" stroke-width="1.25" />
+          <rect x="18" y="454" width="76" height="128" rx="3" fill="url(#carto-grid)" opacity="0.65" />
+          <g id="layer-inset-1-shapes" clip-path="url(#clip-inset-1)"></g>
+          <g id="layer-inset-1-labels" clip-path="url(#clip-inset-1)"></g>
+          <rect x="18" y="454" width="52" height="14.5" fill="#FBF9F4" stroke="#1E242B" stroke-width="1" />
+          <text x="22" y="464" class="font-mono" font-size="8" font-weight="600" fill="#1E242B" letter-spacing="0.7">INSET I</text>
+        </g>
+
+        <!-- INSET II (Bottom-Left Corner, Right Slot: ~30% smaller, neutral header) -->
+        <g id="callout-inset-2">
+          <rect x="99" y="454" width="76" height="128" rx="3" fill="#D9E6EC" stroke="#1E242B" stroke-width="1.25" />
+          <rect x="99" y="454" width="76" height="128" rx="3" fill="url(#carto-grid)" opacity="0.65" />
+          <g id="layer-inset-2-shapes" clip-path="url(#clip-inset-2)"></g>
+          <g id="layer-inset-2-labels" clip-path="url(#clip-inset-2)"></g>
+          <rect x="99" y="454" width="58" height="14.5" fill="#FBF9F4" stroke="#1E242B" stroke-width="1" />
+          <text x="103" y="464" class="font-mono" font-size="8" font-weight="600" fill="#1E242B" letter-spacing="0.7">INSET II</text>
+        </g>
+
+        <!-- SCALE & LEGEND Chart Stacked Directly ON TOP OF Detail A -->
+        <g id="callout-scale-legend" transform="translate(862, 286)">
+          <rect x="0" y="0" width="300" height="65" rx="3" fill="#FBF9F4" stroke="#1E242B" stroke-width="1.25" />
+          <text x="10" y="13.5" class="font-mono" font-size="8.5" font-weight="600" fill="#1E242B" letter-spacing="0.8">SCALE &amp; LEGEND</text>
+
+          <!-- Alternating Bar Scale -->
+          <rect x="10" y="20" width="26" height="4.5" fill="#1E242B" />
+          <rect x="36" y="20" width="26" height="4.5" fill="#FBF9F4" stroke="#1E242B" stroke-width="0.75" />
+          <rect x="62" y="20" width="26" height="4.5" fill="#1E242B" />
+          <rect x="88" y="20" width="26" height="4.5" fill="#FBF9F4" stroke="#1E242B" stroke-width="0.75" />
+          <text x="10" y="33" class="font-mono" font-size="7" fill="#47555E">0</text>
+          <text x="56" y="33" class="font-mono" font-size="7" fill="#47555E">250 mi</text>
+          <text x="104" y="33" class="font-mono" font-size="7" fill="#47555E">500 mi</text>
+
+          <!-- Legend Swatches -->
+          <rect x="134" y="16.5" width="10" height="8.5" rx="1.5" fill="#EAE2D0" stroke="#1E242B" stroke-width="0.85" />
+          <text x="149" y="23.5" class="font-sans" font-size="8.5" fill="#1E242B">Unlabeled Territory</text>
+
+          <rect x="134" y="29" width="10" height="8.5" rx="1.5" fill="#9ECAC0" stroke="#1E242B" stroke-width="0.85" />
+          <text x="149" y="36" class="font-sans" font-size="8.5" fill="#151C22">Placed Territory</text>
+
+          <text x="10" y="54" class="font-mono" font-size="7" fill="#525C66">DRAG OR CLICK-TO-PLACE · INSET I, INSET II &amp; DETAIL A</text>
+        </g>
+
+        <!-- DETAIL A (Bottom-Right Below Scale & Legend: neutral header) -->
+        <g id="callout-detail-a">
+          <rect x="862" y="356" width="300" height="226" rx="3" fill="#D9E6EC" stroke="#1E242B" stroke-width="1.35" />
+          <rect x="862" y="356" width="300" height="226" rx="3" fill="url(#carto-grid)" opacity="0.65" />
+          <g id="layer-detail-a-shapes" clip-path="url(#clip-detail-a)"></g>
+          <g id="layer-detail-a-markers" clip-path="url(#clip-detail-a)"></g>
+          <g id="layer-detail-a-labels" clip-path="url(#clip-detail-a)"></g>
+          <rect x="862" y="356" width="72" height="17.5" fill="#FBF9F4" stroke="#1E242B" stroke-width="1" />
+          <text x="869" y="367.5" class="font-mono" font-size="8.5" font-weight="600" fill="#1E242B" letter-spacing="0.8">DETAIL A</text>
+        </g>
+
+        <!-- Archival Compass Rose -->
+        <g id="compass-rose" transform="translate(215, 418)" pointer-events="none">
+          <circle cx="0" cy="0" r="21" fill="#FBF9F4" fill-opacity="0.72" stroke="#1E242B" stroke-width="0.9" />
+          <circle cx="0" cy="0" r="17.5" fill="none" stroke="#1E242B" stroke-width="0.4" stroke-dasharray="1.5 2" />
+          <polygon points="0,-12.5 3,-3 12.5,0 3,3 0,12.5 -3,3 -12.5,0 -3,-3" fill="#9DA7B0" stroke="#1E242B" stroke-width="0.6" />
+          <polygon points="0,-18 3.8,-3.8 0,0" fill="#1E242B" />
+          <polygon points="0,-18 -3.8,-3.8 0,0" fill="#5A6570" />
+          <polygon points="0,18 3.8,3.8 0,0" fill="#5A6570" />
+          <polygon points="0,18 -3.8,3.8 0,0" fill="#1E242B" />
+          <polygon points="18,0 3.8,3.8 0,0" fill="#1E242B" />
+          <polygon points="18,0 3.8,-3.8 0,0" fill="#5A6570" />
+          <polygon points="-18,0 -3.8,3.8 0,0" fill="#5A6570" />
+          <polygon points="-18,0 -3.8,-3.8 0,0" fill="#1E242B" />
+          <circle cx="0" cy="0" r="2.1" fill="#FBF9F4" stroke="#1E242B" stroke-width="0.9" />
+          <text x="0" y="-23" text-anchor="middle" class="font-mono" font-size="8.5" font-weight="600" fill="#1E242B">N</text>
+        </g>
+      </svg>
+    </div>
+
+    <!-- 5. Bottom 51-Target Tray (19-column grid, narrowed state boxes, 200%-width D.C. capital box) -->
+    <section
+      aria-label="51 US states and District of Columbia target tray"
+      class="parchment-surface rounded-md border border-[#2A3138] p-2"
+    >
+      <div id="target-tray" class="tray-grid-compact"></div>
+    </section>
+  </main>
+
+  <!-- Completion Summary Modal -->
+  <div
+    id="summary-modal"
+    class="fixed inset-0 z-50 hidden items-center justify-center bg-[#1E242B]/60 backdrop-blur-[1px] p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="summary-title"
+  >
+    <div class="w-full max-w-md rounded-lg border-[1.5px] border-[#2A3138] bg-[#FBF9F4] p-5 shadow-xl">
+      <div class="flex items-start justify-between border-b border-[#D5CCB8] pb-3">
+        <div>
+          <p class="font-mono text-[10px] uppercase tracking-widest text-[#2F7A6D] font-semibold">Sheet Completed</p>
+          <h2 id="summary-title" class="font-editorial text-2xl font-bold text-[#1E242B]">AW USA Map Challenge</h2>
+        </div>
+        <button
+          id="btn-close-modal"
+          type="button"
+          aria-label="Close summary modal"
+          class="rounded border border-[#C8BEA8] px-2 py-1 text-xs font-medium text-[#4A5560] hover:bg-[#EFE7D4] cursor-pointer"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5 my-4 font-mono">
+        <div class="rounded border border-[#D5CCB8] bg-[#F4EFE6] p-3">
+          <div class="text-[10px] text-[#4A5560]">TERRITORIES PLACED</div>
+          <div id="modal-placed" class="text-xl font-semibold text-[#1E242B] mt-0.5">51 / 51</div>
+        </div>
+        <div class="rounded border border-[#D5CCB8] bg-[#F4EFE6] p-3">
+          <div class="text-[10px] text-[#4A5560]">ACCURACY</div>
+          <div id="modal-accuracy" class="text-xl font-semibold text-[#2F7A6D] mt-0.5">100%</div>
+        </div>
+        <div class="rounded border border-[#D5CCB8] bg-[#F4EFE6] p-3">
+          <div class="text-[10px] text-[#4A5560]">MISTAKES</div>
+          <div id="modal-mistakes" class="text-xl font-semibold text-[#B6462A] mt-0.5">0</div>
+        </div>
+        <div class="rounded border border-[#D5CCB8] bg-[#F4EFE6] p-3">
+          <div class="text-[10px] text-[#4A5560]">TOTAL ATTEMPTS</div>
+          <div id="modal-attempts" class="text-xl font-semibold text-[#1E242B] mt-0.5">51</div>
+        </div>
+      </div>
+
+      <p id="modal-remark" class="text-xs text-[#4A5560] mb-4 leading-relaxed"></p>
+
+      <div class="flex items-center justify-end gap-2">
+        <button
+          id="btn-modal-play-again"
+          type="button"
+          class="w-full py-2 px-4 rounded border border-[#2A3138] bg-[#1E242B] hover:bg-[#323B45] text-xs font-semibold text-[#FBF9F4] transition cursor-pointer"
+        >
+          Play Again
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * All 50 U.S. States + District of Columbia keyed by 2-digit FIPS code.
+     */
+    const TERRITORIES = [
+      { id: '01', name: 'Alabama', lonLat: [-86.82, 32.78], labelPos: [648, 392] },
+      { id: '02', name: 'Alaska', inset: 'I', lonLat: [-152.4, 64.2] },
+      { id: '04', name: 'Arizona', lonLat: [-111.66, 34.27], labelPos: [255, 368] },
+      { id: '05', name: 'Arkansas', lonLat: [-92.44, 34.89], labelPos: [566, 370] },
+      { id: '06', name: 'California', lonLat: [-120.0, 37.25], labelPos: [148, 320] },
+      { id: '08', name: 'Colorado', lonLat: [-105.55, 39.0], labelPos: [368, 292] },
+      { id: '09', name: 'Connecticut', detail: true, lonLat: [-72.73, 41.6], detailLabel: [1062, 436] },
+      { id: '10', name: 'Delaware', detail: true, lonLat: [-75.53, 39.0], detailLabel: [994, 516] },
+      { id: '11', name: 'District of Columbia', detail: true, isCapital: true, lonLat: [-77.04, 38.9], detailLabel: [926, 544] },
+      { id: '12', name: 'Florida', lonLat: [-81.69, 27.99], labelPos: [744, 470] },
+      { id: '13', name: 'Georgia', lonLat: [-83.44, 32.65], labelPos: [704, 388] },
+      { id: '15', name: 'Hawaii', inset: 'II', lonLat: [-157.5, 20.6] },
+      { id: '16', name: 'Idaho', lonLat: [-114.48, 44.24], labelPos: [252, 188] },
+      { id: '17', name: 'Illinois', lonLat: [-89.2, 40.04], labelPos: [592, 284] },
+      { id: '18', name: 'Indiana', lonLat: [-86.26, 39.85], labelPos: [642, 288] },
+      { id: '19', name: 'Iowa', lonLat: [-93.48, 42.08], labelPos: [536, 246] },
+      { id: '20', name: 'Kansas', lonLat: [-98.38, 38.49], labelPos: [462, 300] },
+      { id: '21', name: 'Kentucky', lonLat: [-85.3, 37.53], labelPos: [656, 326] },
+      { id: '22', name: 'Louisiana', lonLat: [-91.96, 31.07], labelPos: [572, 440] },
+      { id: '23', name: 'Maine', lonLat: [-69.1, 45.37], labelPos: [842, 134], detailLabel: [1106, 366] },
+      { id: '24', name: 'Maryland', detail: true, lonLat: [-76.64, 39.05], detailLabel: [922, 512] },
+      { id: '25', name: 'Massachusetts', detail: true, lonLat: [-71.8, 42.25], detailLabel: [1074, 410] },
+      { id: '26', name: 'Michigan', lonLat: [-85.41, 44.31], labelPos: [652, 206] },
+      { id: '27', name: 'Minnesota', lonLat: [-94.3, 46.28], labelPos: [524, 168] },
+      { id: '28', name: 'Mississippi', lonLat: [-89.68, 32.74], labelPos: [606, 396] },
+      { id: '29', name: 'Missouri', lonLat: [-92.46, 38.36], labelPos: [554, 308] },
+      { id: '30', name: 'Montana', lonLat: [-109.63, 46.96], labelPos: [344, 140] },
+      { id: '31', name: 'Nebraska', lonLat: [-99.9, 41.5], labelPos: [448, 246] },
+      { id: '32', name: 'Nevada', lonLat: [-116.63, 39.32], labelPos: [204, 272] },
+      { id: '33', name: 'New Hampshire', detail: true, lonLat: [-71.57, 43.68], detailLabel: [1066, 384] },
+      { id: '34', name: 'New Jersey', detail: true, lonLat: [-74.52, 40.19], detailLabel: [1018, 480] },
+      { id: '35', name: 'New Mexico', lonLat: [-106.11, 34.41], labelPos: [352, 372] },
+      { id: '36', name: 'New York', lonLat: [-75.5, 42.95], labelPos: [762, 170], detailLabel: [972, 418] },
+      { id: '37', name: 'North Carolina', lonLat: [-79.39, 35.56], labelPos: [744, 342] },
+      { id: '38', name: 'North Dakota', lonLat: [-100.47, 47.45], labelPos: [444, 134] },
+      { id: '39', name: 'Ohio', lonLat: [-82.79, 40.29], labelPos: [692, 282] },
+      { id: '40', name: 'Oklahoma', lonLat: [-97.52, 35.59], labelPos: [478, 354] },
+      { id: '41', name: 'Oregon', lonLat: [-120.55, 43.94], labelPos: [168, 182] },
+      { id: '42', name: 'Pennsylvania', lonLat: [-77.79, 40.88], labelPos: [750, 208], detailLabel: [946, 460] },
+      { id: '44', name: 'Rhode Island', detail: true, lonLat: [-71.55, 41.68], detailLabel: [1114, 426] },
+      { id: '45', name: 'South Carolina', lonLat: [-80.9, 33.92], labelPos: [726, 372] },
+      { id: '46', name: 'South Dakota', lonLat: [-100.23, 44.44], labelPos: [446, 190] },
+      { id: '47', name: 'Tennessee', lonLat: [-86.35, 35.86], labelPos: [646, 352] },
+      { id: '48', name: 'Texas', lonLat: [-99.33, 31.47], labelPos: [444, 430] },
+      { id: '49', name: 'Utah', lonLat: [-111.67, 39.32], labelPos: [284, 288] },
+      { id: '50', name: 'Vermont', detail: true, lonLat: [-72.66, 44.07], detailLabel: [1024, 384] },
+      { id: '51', name: 'Virginia', lonLat: [-78.66, 37.52], labelPos: [764, 258], detailLabel: [896, 562] },
+      { id: '53', name: 'Washington', lonLat: [-120.44, 47.38], labelPos: [182, 122] },
+      { id: '54', name: 'West Virginia', lonLat: [-80.6, 38.64], labelPos: [712, 302] },
+      { id: '55', name: 'Wisconsin', lonLat: [-89.99, 44.62], labelPos: [586, 190] },
+      { id: '56', name: 'Wyoming', lonLat: [-107.55, 43.0], labelPos: [348, 214] }
+    ];
+
+    const TERRITORY_MAP = new Map(TERRITORIES.map(t => [t.id, t]));
+
+    /**
+     * Independent selection state:
+     * - selectedStateCode tracks ONLY the tray box clicked by the user (never highlights map shapes).
+     * - selectedMapCode tracks ONLY the map territory clicked by the user (never highlights tray boxes).
+     */
+    const state = {
+      solvedIds: new Set(),
+      selectedStateCode: null,
+      selectedMapCode: null,
+      mistakes: 0,
+      attempts: 0,
+      soundEnabled: true,
+      draggedId: null,
+      pointerDrag: {
+        active: false,
+        id: null,
+        moved: false,
+        startX: 0,
+        startY: 0
+      }
+    };
+
+    // Web Audio API synthesizer (no external audio assets)
+    const audioCtxHolder = { ctx: null };
+    function ensureAudioContext() {
+      if (!state.soundEnabled) return null;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        if (!audioCtxHolder.ctx) {
+          audioCtxHolder.ctx = new AudioCtx();
+        }
+        if (audioCtxHolder.ctx.state === 'suspended') {
+          audioCtxHolder.ctx.resume();
+        }
+        return audioCtxHolder.ctx;
+      } catch (_err) {
+        return null;
+      }
+    }
+
+    function playTone(type) {
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+
+      const now = ctx.currentTime;
+      if (type === 'correct') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(523.25, now);
+        osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.14);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.11, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.23);
+      } else if (type === 'wrong') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(195, now);
+        osc.frequency.linearRampToValueAtTime(145, now + 0.18);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.08, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.21);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.22);
+      } else if (type === 'select') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(620, now);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.05, now + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.07);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.08);
+      } else if (type === 'complete') {
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        notes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          const t0 = now + idx * 0.09;
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freq, t0);
+          gain.gain.setValueAtTime(0.001, t0);
+          gain.gain.linearRampToValueAtTime(0.11, t0 + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.32);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(t0);
+          osc.stop(t0 + 0.34);
+        });
+      }
+    }
+
+    function setStatus(message, tone = 'neutral') {
+      const statusText = document.getElementById('status-text');
+      const mobileStatus = document.getElementById('mobile-status');
+      const statusDot = document.getElementById('status-dot');
+      if (statusText) statusText.textContent = message;
+      if (mobileStatus) mobileStatus.textContent = message;
+      if (statusDot) {
+        statusDot.className = 'w-1.5 h-1.5 rounded-full shrink-0 ';
+        if (tone === 'success') statusDot.className += 'bg-[#2F7A6D]';
+        else if (tone === 'error') statusDot.className += 'bg-[#B6462A]';
+        else statusDot.className += 'bg-[#A97B22]';
+      }
+    }
+
+    function updateStatsUI() {
+      const placedCount = state.solvedIds.size;
+      const remainingCount = TERRITORIES.length - placedCount;
+      const accuracy = state.attempts === 0
+        ? 100
+        : Math.max(0, Math.round(((state.attempts - state.mistakes) / state.attempts) * 100));
+
+      document.getElementById('stat-placed').textContent = `${placedCount}/51`;
+      document.getElementById('stat-remaining').textContent = String(remainingCount);
+      document.getElementById('stat-accuracy').textContent = `${accuracy}%`;
+      document.getElementById('stat-mistakes').textContent = String(state.mistakes);
+      document.getElementById('stat-attempts').textContent = String(state.attempts);
+    }
+
+    function getShapeClass(id, baseClass) {
+      let cls = baseClass;
+      if (state.solvedIds.has(id)) {
+        cls += ' solved';
+      } else if (state.selectedMapCode === id) {
+        cls += ' map-selected';
+      }
+      return cls;
+    }
+
+    function refreshAllVisualStates() {
+      // Map shapes highlight ONLY when solved or when explicitly clicked as selectedMapCode
+      d3.selectAll('.territory-shape').each(function () {
+        const el = d3.select(this);
+        const tid = el.attr('data-tid');
+        const isInsetOrDetail = el.attr('data-is-inset-detail') === '1';
+        el.attr('class', getShapeClass(tid, isInsetOrDetail ? 'territory-shape inset-detail-shape' : 'territory-shape'));
+      });
+
+      // Tray boxes highlight ONLY when solved or when explicitly clicked as selectedStateCode
+      d3.selectAll('.target-tile').each(function () {
+        const el = d3.select(this);
+        const tid = el.attr('data-tid');
+        const isCapital = TERRITORY_MAP.get(tid)?.isCapital;
+        const solved = state.solvedIds.has(tid);
+        const selected = state.selectedStateCode === tid && !solved;
+
+        let cls = 'target-tile';
+        if (isCapital) cls += ' capital-tile';
+        if (solved) cls += ' solved';
+        else if (selected) cls += ' selected';
+
+        el.attr('class', cls)
+          .attr('aria-pressed', String(selected))
+          .attr('draggable', solved ? 'false' : 'true');
+      });
+
+      renderSolvedLabels();
+    }
+
+    function renderSolvedLabels() {
+      const mainLabels = d3.select('#layer-main-labels');
+      const inset1Labels = d3.select('#layer-inset-1-labels');
+      const inset2Labels = d3.select('#layer-inset-2-labels');
+      const detailLabels = d3.select('#layer-detail-a-labels');
+
+      mainLabels.selectAll('*').remove();
+      inset1Labels.selectAll('*').remove();
+      inset2Labels.selectAll('*').remove();
+      detailLabels.selectAll('*').remove();
+
+      state.solvedIds.forEach(id => {
+        const target = TERRITORY_MAP.get(id);
+        if (!target) return;
+
+        if (id === '02') {
+          inset1Labels.append('text')
+            .attr('x', 56)
+            .attr('y', 572)
+            .attr('text-anchor', 'middle')
+            .attr('font-size', '7.5')
+            .attr('class', 'solved-map-label')
+            .text(target.name);
+          return;
+        }
+
+        if (id === '15') {
+          inset2Labels.append('text')
+            .attr('x', 137)
+            .attr('y', 572)
+            .attr('text-anchor', 'middle')
+            .attr('font-size', '7.5')
+            .attr('class', 'solved-map-label')
+            .text(target.name);
+          return;
+        }
+
+        if (target.labelPos) {
+          mainLabels.append('text')
+            .attr('x', target.labelPos[0])
+            .attr('y', target.labelPos[1])
+            .attr('text-anchor', 'middle')
+            .attr('font-size', '8.5')
+            .attr('class', 'solved-map-label')
+            .text(target.name);
+        }
+
+        if (target.detailLabel) {
+          detailLabels.append('text')
+            .attr('x', target.detailLabel[0])
+            .attr('y', target.detailLabel[1])
+            .attr('text-anchor', 'middle')
+            .attr('font-size', target.isCapital ? '7.5' : '8')
+            .attr('class', 'solved-map-label')
+            .text(target.name);
+        }
+      });
+    }
+
+    function flashWrongAttempt(territoryId, tileId) {
+      if (territoryId) {
+        d3.selectAll(`.territory-shape[data-tid="${territoryId}"]`)
+          .each(function () {
+            const node = d3.select(this);
+            node.classed('wrong-flash', false);
+            void this.offsetWidth;
+            node.classed('wrong-flash', true);
+            setTimeout(() => node.classed('wrong-flash', false), 440);
+          });
+      }
+      if (tileId) {
+        const tileNode = document.querySelector(`.target-tile[data-tid="${tileId}"]`);
+        if (tileNode) {
+          tileNode.classList.remove('tile-shake');
+          void tileNode.offsetWidth;
+          tileNode.classList.add('tile-shake');
+          setTimeout(() => tileNode.classList.remove('tile-shake'), 360);
+        }
+      }
+    }
+
+    function evaluatePlacement(candidateTerritoryId, clickedRegionId) {
+      if (!candidateTerritoryId || !clickedRegionId) return;
+      if (state.solvedIds.has(candidateTerritoryId)) return;
+
+      if (state.solvedIds.has(clickedRegionId)) {
+        setStatus('Territory already placed.', 'neutral');
+        return;
+      }
+
+      state.attempts += 1;
+
+      if (candidateTerritoryId === clickedRegionId) {
+        state.solvedIds.add(candidateTerritoryId);
+        if (state.selectedStateCode === candidateTerritoryId) state.selectedStateCode = null;
+        if (state.selectedMapCode === clickedRegionId) state.selectedMapCode = null;
+        updateStatsUI();
+        refreshAllVisualStates();
+        const name = TERRITORY_MAP.get(candidateTerritoryId).name;
+        setStatus(`Placed ${name}! (${state.solvedIds.size}/51)`, 'success');
+
+        if (state.solvedIds.size === TERRITORIES.length) {
+          playTone('complete');
+          setTimeout(openSummaryModal, 360);
+        } else {
+          playTone('correct');
+        }
+      } else {
+        state.mistakes += 1;
+        state.selectedStateCode = null;
+        state.selectedMapCode = null;
+        updateStatsUI();
+        refreshAllVisualStates();
+        playTone('wrong');
+        flashWrongAttempt(clickedRegionId, candidateTerritoryId);
+        setStatus('Mismatch — territory remains unlabeled and box stays in tray.', 'error');
+      }
+    }
+
+    function handleTileClick(id) {
+      if (state.solvedIds.has(id)) return;
+
+      // If a map region is already selected, clicking a tray box evaluates the pair
+      if (state.selectedMapCode && state.selectedMapCode !== id) {
+        evaluatePlacement(id, state.selectedMapCode);
+        return;
+      }
+
+      if (state.selectedStateCode === id) {
+        state.selectedStateCode = null;
+        setStatus('Tray box deselected.', 'neutral');
+      } else {
+        // Strictly set ONLY selectedStateCode; never highlight or reveal matching map territory
+        state.selectedStateCode = id;
+        playTone('select');
+        setStatus('Name box selected — click its matching territory on the map.', 'neutral');
+      }
+      refreshAllVisualStates();
+    }
+
+    function handleRegionClick(regionId) {
+      if (!regionId) return;
+      if (state.solvedIds.has(regionId)) {
+        setStatus(`${TERRITORY_MAP.get(regionId).name} is already placed.`, 'neutral');
+        return;
+      }
+
+      // If a state box is already selected in the tray, clicking a map region evaluates the pair
+      if (state.selectedStateCode) {
+        evaluatePlacement(state.selectedStateCode, regionId);
+        return;
+      }
+
+      // Strictly set ONLY selectedMapCode; never highlight or reveal matching tray box
+      if (state.selectedMapCode === regionId) {
+        state.selectedMapCode = null;
+        setStatus('Map territory deselected.', 'neutral');
+      } else {
+        state.selectedMapCode = regionId;
+        playTone('select');
+        setStatus('Map territory selected — click its matching name box in the tray.', 'neutral');
+      }
+      refreshAllVisualStates();
+    }
+
+    function triggerRegionPulse() {
+      const unsolved = TERRITORIES.filter(t => !state.solvedIds.has(t.id));
+      if (unsolved.length === 0) return;
+
+      // Pulse an unsolved map territory without revealing its name or tray box
+      const pool = state.selectedMapCode && !state.solvedIds.has(state.selectedMapCode)
+        ? unsolved.filter(t => t.id !== state.selectedMapCode)
+        : unsolved;
+      const candidates = pool.length > 0 ? pool : unsolved;
+      const pick = candidates[Math.floor(Math.random() * candidates.length)];
+
+      playTone('select');
+      d3.selectAll(`.territory-shape[data-tid="${pick.id}"]`)
+        .each(function () {
+          const el = d3.select(this);
+          el.classed('pulse-active', false);
+          void this.offsetWidth;
+          el.classed('pulse-active', true);
+          setTimeout(() => el.classed('pulse-active', false), 2700);
+        });
+
+      setStatus('Region pulse active on an unsolved territory.', 'neutral');
+    }
+
+    function openSummaryModal() {
+      const total = TERRITORIES.length;
+      const placed = state.solvedIds.size;
+      const accuracy = state.attempts === 0
+        ? 100
+        : Math.max(0, Math.round(((state.attempts - state.mistakes) / state.attempts) * 100));
+
+      document.getElementById('modal-placed').textContent = `${placed} / ${total}`;
+      document.getElementById('modal-accuracy').textContent = `${accuracy}%`;
+      document.getElementById('modal-mistakes').textContent = String(state.mistakes);
+      document.getElementById('modal-attempts').textContent = String(state.attempts);
+
+      let remark = 'Cartographic survey complete across all 50 states and the District of Columbia.';
+      if (accuracy === 100 && state.mistakes === 0) {
+        remark = 'Flawless sheet! Every state and the District of Columbia placed on the first attempt.';
+      } else if (accuracy >= 90) {
+        remark = 'Sharp archival precision across mainland regions, Insets I & II, and Detail A.';
+      } else {
+        remark = 'All 51 territories mapped. Launch a new game to sharpen your accuracy.';
+      }
+      document.getElementById('modal-remark').textContent = remark;
+
+      const modal = document.getElementById('summary-modal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeSummaryModal() {
+      const modal = document.getElementById('summary-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function buildTargetTray() {
+      const tray = document.getElementById('target-tray');
+      tray.innerHTML = '';
+
+      const sorted = [...TERRITORIES].sort((a, b) => a.name.localeCompare(b.name));
+
+      sorted.forEach(item => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = item.isCapital ? 'target-tile capital-tile' : 'target-tile';
+        btn.setAttribute('data-tid', item.id);
+        btn.setAttribute('draggable', 'true');
+        btn.setAttribute('aria-pressed', 'false');
+        btn.title = item.name;
+        btn.textContent = item.name;
+
+        btn.addEventListener('click', () => {
+          if (state.pointerDrag.moved) {
+            state.pointerDrag.moved = false;
+            return;
+          }
+          handleTileClick(item.id);
+        });
+
+        btn.addEventListener('dragstart', e => {
+          if (state.solvedIds.has(item.id)) {
+            e.preventDefault();
+            return;
+          }
+          state.draggedId = item.id;
+          state.selectedStateCode = item.id;
+          state.selectedMapCode = null;
+          refreshAllVisualStates();
+          if (e.dataTransfer) {
+            e.dataTransfer.setData('text/plain', item.id);
+            e.dataTransfer.effectAllowed = 'move';
+          }
+          setStatus(`Dragging "${item.name}" onto the map...`, 'neutral');
+        });
+
+        btn.addEventListener('dragend', () => {
+          state.draggedId = null;
+        });
+
+        btn.addEventListener('pointerdown', e => {
+          if (state.solvedIds.has(item.id)) return;
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          state.pointerDrag = {
+            active: true,
+            id: item.id,
+            moved: false,
+            startX: e.clientX,
+            startY: e.clientY
+          };
+        });
+
+        tray.appendChild(btn);
+      });
+    }
+
+    // Global pointer move / up for touch & pointer drag-and-drop
+    window.addEventListener('pointermove', e => {
+      if (!state.pointerDrag.active) return;
+      const dx = Math.abs(e.clientX - state.pointerDrag.startX);
+      const dy = Math.abs(e.clientY - state.pointerDrag.startY);
+      if (dx > 6 || dy > 6) {
+        state.pointerDrag.moved = true;
+        const ghost = document.getElementById('pointer-drag-ghost');
+        const territory = TERRITORY_MAP.get(state.pointerDrag.id);
+        if (ghost && territory) {
+          ghost.style.display = 'block';
+          ghost.style.left = `${e.clientX}px`;
+          ghost.style.top = `${e.clientY}px`;
+          ghost.textContent = territory.name;
+        }
+      }
+    });
+
+    window.addEventListener('pointerup', e => {
+      if (!state.pointerDrag.active) return;
+      const ghost = document.getElementById('pointer-drag-ghost');
+      if (ghost) ghost.style.display = 'none';
+
+      const draggedId = state.pointerDrag.id;
+      const wasDrag = state.pointerDrag.moved;
+      state.pointerDrag.active = false;
+      state.pointerDrag.id = null;
+
+      if (wasDrag && draggedId) {
+        const hitEl = document.elementFromPoint(e.clientX, e.clientY);
+        const shapeEl = hitEl ? hitEl.closest('.territory-shape') : null;
+        if (shapeEl) {
+          const regionId = shapeEl.getAttribute('data-tid');
+          evaluatePlacement(draggedId, regionId);
+        }
+        setTimeout(() => {
+          state.pointerDrag.moved = false;
+        }, 0);
+      }
+    });
+
+    function resetGame() {
+      state.solvedIds.clear();
+      state.selectedStateCode = null;
+      state.selectedMapCode = null;
+      state.mistakes = 0;
+      state.attempts = 0;
+      state.draggedId = null;
+      closeSummaryModal();
+      updateStatsUI();
+      refreshAllVisualStates();
+      setStatus('New sheet ready — select or drag a territory onto the map.', 'neutral');
+    }
+
+    // Self-contained standalone cartographic fallback polygons for offline/blocked CDNs
+    function buildStandaloneGeoJson() {
+      const box = (id, lon0, lon1, lat0, lat1) => ({
+        type: 'Feature',
+        id,
+        properties: { name: TERRITORY_MAP.get(id)?.name || id },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[
+            [lon0, lat0],
+            [lon1, lat0],
+            [lon1, lat1],
+            [lon0, lat1],
+            [lon0, lat0]
+          ]]
+        }
+      });
+
+      const features = [
+        box('53', -124.7, -117.0, 45.5, 49.0),
+        box('41', -124.5, -116.5, 42.0, 46.2),
+        box('06', -124.4, -114.1, 32.5, 42.0),
+        box('16', -117.0, -111.0, 42.0, 49.0),
+        box('32', -120.0, -114.0, 35.0, 42.0),
+        box('49', -114.0, -109.0, 37.0, 42.0),
+        box('04', -114.8, -109.0, 31.3, 37.0),
+        box('30', -116.0, -104.0, 44.4, 49.0),
+        box('56', -111.0, -104.0, 41.0, 45.0),
+        box('08', -109.0, -102.0, 37.0, 41.0),
+        box('35', -109.0, -103.0, 31.3, 37.0),
+        box('38', -104.0, -96.5, 45.9, 49.0),
+        box('46', -104.0, -96.4, 42.5, 45.9),
+        box('31', -104.0, -95.3, 40.0, 43.0),
+        box('20', -102.0, -94.6, 37.0, 40.0),
+        box('40', -103.0, -94.4, 33.6, 37.0),
+        box('48', -106.6, -93.5, 25.8, 36.5),
+        box('27', -97.2, -89.5, 43.5, 49.4),
+        box('19', -96.6, -90.1, 40.4, 43.5),
+        box('29', -95.8, -89.1, 36.0, 40.6),
+        box('05', -94.6, -89.6, 33.0, 36.5),
+        box('22', -94.0, -88.8, 29.0, 33.0),
+        box('55', -92.9, -86.8, 42.5, 47.0),
+        box('17', -91.5, -87.0, 37.0, 42.5),
+        box('26', -90.4, -82.4, 41.7, 47.5),
+        box('18', -88.1, -84.8, 37.8, 41.8),
+        box('39', -84.8, -80.5, 38.4, 42.0),
+        box('21', -89.5, -81.9, 36.5, 39.1),
+        box('47', -90.3, -81.6, 35.0, 36.7),
+        box('28', -91.6, -88.1, 30.2, 35.0),
+        box('01', -88.5, -84.9, 30.2, 35.0),
+        box('13', -85.6, -80.8, 30.4, 35.0),
+        box('12', -87.6, -80.0, 24.5, 31.0),
+        box('45', -83.4, -78.5, 32.0, 35.2),
+        box('37', -84.3, -75.5, 33.8, 36.6),
+        box('51', -83.6, -75.2, 36.5, 39.5),
+        box('54', -82.6, -77.7, 37.2, 40.6),
+        box('24', -79.5, -75.0, 37.9, 39.7),
+        box('10', -75.8, -75.0, 38.4, 39.8),
+        box('11', -77.15, -76.9, 38.8, 39.0),
+        box('42', -80.5, -74.7, 39.7, 42.3),
+        box('34', -75.5, -73.9, 38.9, 41.4),
+        box('36', -79.8, -71.8, 40.5, 45.0),
+        box('09', -73.7, -71.8, 41.0, 42.1),
+        box('44', -71.9, -71.1, 41.1, 42.0),
+        box('25', -73.5, -69.9, 41.2, 42.9),
+        box('50', -73.4, -71.5, 42.7, 45.0),
+        box('33', -72.5, -70.7, 42.7, 45.3),
+        box('23', -71.1, -66.9, 43.0, 47.5),
+        box('02', -168.0, -141.0, 55.0, 71.0),
+        box('15', -160.5, -154.8, 18.9, 22.2)
+      ];
+
+      return { type: 'FeatureCollection', features };
+    }
+
+    async function loadAndRenderMap() {
+      let allFeatures = [];
+
+      try {
+        const res = await fetch('https://cdn.jsdelivr.net/npm/us-atlas@3/states-10m.json');
+        if (!res.ok) throw new Error('Network response not ok');
+        const topology = await res.json();
+        const geo = topojson.feature(topology, topology.objects.states);
+        allFeatures = geo.features.map(f => {
+          const fips = String(f.id).padStart(2, '0');
+          return { ...f, id: fips };
+        });
+
+        if (!allFeatures.some(f => f.id === '11')) {
+          allFeatures.push({
+            type: 'Feature',
+            id: '11',
+            properties: { name: 'District of Columbia' },
+            geometry: {
+              type: 'Polygon',
+              coordinates: [[
+                [-77.12, 38.80],
+                [-76.91, 38.80],
+                [-76.91, 39.00],
+                [-77.12, 39.00],
+                [-77.12, 38.80]
+              ]]
+            }
+          });
+        }
+      } catch (_err) {
+        allFeatures = buildStandaloneGeoJson().features;
+      }
+
+      const mainShapes = d3.select('#layer-main-shapes');
+      const mainMarkers = d3.select('#layer-main-markers');
+      const inset1Shapes = d3.select('#layer-inset-1-shapes');
+      const inset2Shapes = d3.select('#layer-inset-2-shapes');
+      const detailShapes = d3.select('#layer-detail-a-shapes');
+      const detailMarkers = d3.select('#layer-detail-a-markers');
+      const leaders = d3.select('#layer-leaders');
+
+      mainShapes.selectAll('*').remove();
+      mainMarkers.selectAll('*').remove();
+      inset1Shapes.selectAll('*').remove();
+      inset2Shapes.selectAll('*').remove();
+      detailShapes.selectAll('*').remove();
+      detailMarkers.selectAll('*').remove();
+      leaders.selectAll('*').remove();
+
+      const contiguousFeatures = allFeatures.filter(f => f.id !== '02' && f.id !== '15');
+      const alaskaFeature = allFeatures.find(f => f.id === '02');
+      const hawaiiFeature = allFeatures.find(f => f.id === '15');
+      const detailIds = new Set(['09', '10', '11', '24', '25', '33', '34', '36', '42', '44', '50', '51']);
+      const detailAFeatures = allFeatures.filter(f => detailIds.has(f.id));
+
+      const mainProj = d3.geoAlbersUsa()
+        .scale(965)
+        .translate([472, 276]);
+      const mainPath = d3.geoPath().projection(mainProj);
+
+      function bindShapeEvents(selection, isInsetOrDetail = false) {
+        selection
+          .attr('data-tid', d => d.id)
+          .attr('data-is-inset-detail', isInsetOrDetail ? '1' : '0')
+          .attr('role', 'button')
+          .attr('tabindex', '0')
+          .attr('aria-label', 'Unlabeled territory on map')
+          .on('click', function (_event, d) {
+            handleRegionClick(d.id);
+          })
+          .on('keydown', function (event, d) {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              handleRegionClick(d.id);
+            }
+          })
+          .on('dragover', function (event) {
+            event.preventDefault();
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = 'move';
+            }
+          })
+          .on('drop', function (event, d) {
+            event.preventDefault();
+            const droppedId = state.draggedId || (event.dataTransfer && event.dataTransfer.getData('text/plain'));
+            state.draggedId = null;
+            evaluatePlacement(droppedId, d.id);
+          });
+      }
+
+      const mainPaths = mainShapes.selectAll('path')
+        .data(contiguousFeatures)
+        .enter()
+        .append('path')
+        .attr('d', d => mainPath(d.geometry) || '')
+        .attr('class', d => getShapeClass(d.id, 'territory-shape'));
+      bindShapeEvents(mainPaths, false);
+
+      // Detail A Bounding Box & Leader Lines on Main Map
+      const box = { x: 742, y: 162, w: 96, h: 92 };
+      mainMarkers.append('rect')
+        .attr('x', box.x)
+        .attr('y', box.y)
+        .attr('width', box.w)
+        .attr('height', box.h)
+        .attr('fill', 'none')
+        .attr('stroke', '#B6462A')
+        .attr('stroke-width', 1.15)
+        .attr('stroke-dasharray', '3 2');
+
+      leaders.append('line')
+        .attr('x1', box.x + box.w)
+        .attr('y1', box.y + box.h)
+        .attr('x2', 862)
+        .attr('y2', 356)
+        .attr('stroke', '#B6462A')
+        .attr('stroke-width', 0.95)
+        .attr('stroke-dasharray', '2.5 2');
+
+      leaders.append('line')
+        .attr('x1', box.x)
+        .attr('y1', box.y + box.h)
+        .attr('x2', 862)
+        .attr('y2', 582)
+        .attr('stroke', '#B6462A')
+        .attr('stroke-width', 0.85)
+        .attr('stroke-dasharray', '2.5 2');
+
+      // INSET I (Bottom-Left Left Slot: ~30% reduced frame & scale)
+      if (alaskaFeature) {
+        const i1Proj = d3.geoAlbers()
+          .rotate([154, 0])
+          .center([0, 63.5])
+          .scale(98)
+          .translate([56, 524]);
+        const i1Path = d3.geoPath().projection(i1Proj);
+
+        const i1Selection = inset1Shapes.selectAll('path')
+          .data([alaskaFeature])
+          .enter()
+          .append('path')
+          .attr('d', d => i1Path(d.geometry) || '')
+          .attr('class', d => getShapeClass(d.id, 'territory-shape inset-detail-shape'));
+        bindShapeEvents(i1Selection, true);
+      }
+
+      // INSET II (Bottom-Left Right Slot: ~30% reduced frame & scale)
+      if (hawaiiFeature) {
+        const i2Proj = d3.geoAlbers()
+          .rotate([157.5, 0])
+          .center([0, 20.6])
+          .scale(390)
+          .translate([137, 524]);
+        const i2Path = d3.geoPath().projection(i2Proj);
+
+        const i2Selection = inset2Shapes.selectAll('path')
+          .data([hawaiiFeature])
+          .enter()
+          .append('path')
+          .attr('d', d => i2Path(d.geometry) || '')
+          .attr('class', d => getShapeClass(d.id, 'territory-shape inset-detail-shape'));
+        bindShapeEvents(i2Selection, true);
+      }
+
+      // DETAIL A (Bottom-Right Below Scale & Legend)
+      if (detailAFeatures.length > 0) {
+        const detProj = d3.geoMercator()
+          .center([-74.2, 41.2])
+          .scale(1220)
+          .translate([1012, 478]);
+        const detPath = d3.geoPath().projection(detProj);
+
+        const detSelection = detailShapes.selectAll('path')
+          .data(detailAFeatures)
+          .enter()
+          .append('path')
+          .attr('d', d => detPath(d.geometry) || '')
+          .attr('class', d => getShapeClass(d.id, 'territory-shape inset-detail-shape'));
+        bindShapeEvents(detSelection, true);
+
+        // Hit marker for District of Columbia (11) in Detail A
+        const dcPoint = detProj([-77.0369, 38.9072]);
+        if (dcPoint) {
+          const dcMarker = detailMarkers.append('g')
+            .attr('transform', `translate(${dcPoint[0]}, ${dcPoint[1]})`)
+            .style('cursor', 'pointer')
+            .on('click', () => handleRegionClick('11'));
+
+          dcMarker.append('circle')
+            .attr('r', 7.5)
+            .attr('fill', 'rgba(182, 70, 42, 0.16)')
+            .attr('stroke', '#B6462A')
+            .attr('stroke-width', 1);
+
+          dcMarker.append('circle')
+            .attr('r', 2.4)
+            .attr('fill', '#B6462A');
+        }
+      }
+
+      refreshAllVisualStates();
+    }
+
+    // Wire UI buttons
+    document.getElementById('btn-new-game').addEventListener('click', resetGame);
+    document.getElementById('btn-pulse').addEventListener('click', triggerRegionPulse);
+    document.getElementById('btn-sound').addEventListener('click', () => {
+      state.soundEnabled = !state.soundEnabled;
+      const btn = document.getElementById('btn-sound');
+      const label = document.getElementById('sound-label');
+      const waves = document.getElementById('sound-waves');
+      btn.setAttribute('aria-pressed', String(!state.soundEnabled));
+      if (state.soundEnabled) {
+        label.textContent = 'Sound On';
+        if (waves) waves.style.display = '';
+        ensureAudioContext();
+        playTone('select');
+      } else {
+        label.textContent = 'Muted';
+        if (waves) waves.style.display = 'none';
+      }
+    });
+    document.getElementById('btn-close-modal').addEventListener('click', closeSummaryModal);
+    document.getElementById('btn-modal-play-again').addEventListener('click', resetGame);
+
+    window.addEventListener('DOMContentLoaded', () => {
+      buildTargetTray();
+      updateStatsUI();
+      loadAndRenderMap();
+    });
+  </script>
+</body>
+</html>
